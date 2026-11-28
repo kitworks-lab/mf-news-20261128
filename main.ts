@@ -18,7 +18,7 @@ function crc32(buf: Uint8Array): number {
   return (c ^ 0xffffffff) >>> 0;
 }
 
-function validatePng(png: Buffer): { width: number; height: number } {
+function validatePng(png: Buffer): { width: number; height: number; colorType: number; idatCount: number } {
   if (png.length > MAX_BYTES) throw new Error(`entry.png is ${png.length} bytes (> ${MAX_BYTES})`);
   if (png.length < 8 || SIGNATURE.some((b, i) => png[i] !== b)) throw new Error('bad PNG signature');
   let pos = 8;
@@ -27,6 +27,7 @@ function validatePng(png: Buffer): { width: number; height: number } {
   let index = 0;
   let sawIend = false;
   let idatCount = 0;
+  let colorType = 0;
   while (pos < png.length) {
     if (pos + 12 > png.length) throw new Error('truncated chunk header');
     const len = png.readUInt32BE(pos);
@@ -43,7 +44,7 @@ function validatePng(png: Buffer): { width: number; height: number } {
         throw new Error(`dimensions ${width}x${height} outside 1..1024`);
       }
       const bitDepth = png[pos + 16];
-      const colorType = png[pos + 17];
+      colorType = png[pos + 17];
       const compression = png[pos + 18];
       const filter = png[pos + 19];
       const interlace = png[pos + 20];
@@ -66,16 +67,26 @@ function validatePng(png: Buffer): { width: number; height: number } {
   if (!sawIend) throw new Error('missing IEND');
   if (idatCount === 0) throw new Error('no IDAT chunk before IEND');
   if (pos !== png.length) throw new Error('trailing bytes after IEND');
-  return { width, height };
+  return { width, height, colorType, idatCount };
 }
 
+const chunkSummary = (info: { colorType: number; idatCount: number }): string =>
+  `colorType=${info.colorType} idat=${info.idatCount}`;
+
 const here = dirname(fileURLToPath(import.meta.url));
+const args = process.argv.slice(2);
+if (args.includes('--help') || args.includes('-h')) {
+  console.log('usage: node main.ts [--check] [--help]\n  --check  validate entry.png without copying\n  --help   show this help');
+  process.exit(0);
+}
 const png = readFileSync(join(here, 'entry.png'));
-const { width, height } = validatePng(png);
+const info = validatePng(png);
+const { width, height } = info;
+const summary = chunkSummary(info);
 const sha256 = (buf: Buffer): string => createHash('sha256').update(buf).digest('hex');
 const sha = sha256(png);
-if (process.argv.slice(2).includes('--check')) {
-  console.log(`entry.png ${png.length} bytes ${width}x${height} sha256=${sha} ok (check only)`);
+if (args.includes('--check')) {
+  console.log(`entry.png ${png.length} bytes ${width}x${height} ${summary} sha256=${sha} ok (check only)`);
 } else {
   const outDir = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
   mkdirSync(outDir, { recursive: true });
@@ -86,5 +97,5 @@ if (process.argv.slice(2).includes('--check')) {
   if (writtenSha !== sha || !written.equals(png)) {
     throw new Error(`copy verification failed: source sha256=${sha}, destination sha256=${writtenSha}`);
   }
-  console.log(`entry.png ${png.length} bytes ${width}x${height} sha256=${sha} -> ${outPath}`);
+  console.log(`entry.png ${png.length} bytes ${width}x${height} ${summary} sha256=${sha} -> ${outPath}`);
 }
