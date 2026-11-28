@@ -26,6 +26,7 @@ function validatePng(png: Buffer): { width: number; height: number } {
   let height = 0;
   let index = 0;
   let sawIend = false;
+  let idatCount = 0;
   while (pos < png.length) {
     if (pos + 12 > png.length) throw new Error('truncated chunk header');
     const len = png.readUInt32BE(pos);
@@ -41,7 +42,20 @@ function validatePng(png: Buffer): { width: number; height: number } {
       if (width < 1 || width > 1024 || height < 1 || height > 1024) {
         throw new Error(`dimensions ${width}x${height} outside 1..1024`);
       }
+      const bitDepth = png[pos + 16];
+      const colorType = png[pos + 17];
+      const compression = png[pos + 18];
+      const filter = png[pos + 19];
+      const interlace = png[pos + 20];
+      if (bitDepth !== 8) throw new Error(`IHDR bit depth ${bitDepth} (expected 8)`);
+      if (colorType !== 2 && colorType !== 6) throw new Error(`IHDR color type ${colorType} (expected 2 or 6)`);
+      if (compression !== 0) throw new Error(`IHDR compression method ${compression} (expected 0)`);
+      if (filter !== 0) throw new Error(`IHDR filter method ${filter} (expected 0)`);
+      if (interlace !== 0) throw new Error(`IHDR interlace method ${interlace} (expected 0)`);
+    } else if (type === 'IHDR') {
+      throw new Error('duplicate IHDR chunk');
     }
+    if (type === 'IDAT') idatCount++;
     index++;
     pos = end;
     if (type === 'IEND') {
@@ -50,6 +64,7 @@ function validatePng(png: Buffer): { width: number; height: number } {
     }
   }
   if (!sawIend) throw new Error('missing IEND');
+  if (idatCount === 0) throw new Error('no IDAT chunk before IEND');
   if (pos !== png.length) throw new Error('trailing bytes after IEND');
   return { width, height };
 }
@@ -57,11 +72,19 @@ function validatePng(png: Buffer): { width: number; height: number } {
 const here = dirname(fileURLToPath(import.meta.url));
 const png = readFileSync(join(here, 'entry.png'));
 const { width, height } = validatePng(png);
-const outDir = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
-mkdirSync(outDir, { recursive: true });
-const outPath = join(outDir, 'entry.png');
-writeFileSync(outPath, png);
-const written = readFileSync(outPath);
-if (!written.equals(png)) throw new Error('copy is not byte-identical');
-const sha = createHash('sha256').update(png).digest('hex');
-console.log(`entry.png ${png.length} bytes ${width}x${height} sha256=${sha} -> ${outPath}`);
+const sha256 = (buf: Buffer): string => createHash('sha256').update(buf).digest('hex');
+const sha = sha256(png);
+if (process.argv.slice(2).includes('--check')) {
+  console.log(`entry.png ${png.length} bytes ${width}x${height} sha256=${sha} ok (check only)`);
+} else {
+  const outDir = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
+  mkdirSync(outDir, { recursive: true });
+  const outPath = join(outDir, 'entry.png');
+  writeFileSync(outPath, png);
+  const written = readFileSync(outPath);
+  const writtenSha = sha256(written);
+  if (writtenSha !== sha || !written.equals(png)) {
+    throw new Error(`copy verification failed: source sha256=${sha}, destination sha256=${writtenSha}`);
+  }
+  console.log(`entry.png ${png.length} bytes ${width}x${height} sha256=${sha} -> ${outPath}`);
+}
