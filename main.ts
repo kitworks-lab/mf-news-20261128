@@ -1,0 +1,67 @@
+import { createHash } from 'node:crypto';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const MAX_BYTES = 1_048_576;
+const SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+
+const CRC_TABLE = new Uint32Array(256).map((_, n) => {
+  let c = n;
+  for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+  return c >>> 0;
+});
+
+function crc32(buf: Uint8Array): number {
+  let c = 0xffffffff;
+  for (const b of buf) c = CRC_TABLE[(c ^ b) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function validatePng(png: Buffer): { width: number; height: number } {
+  if (png.length > MAX_BYTES) throw new Error(`entry.png is ${png.length} bytes (> ${MAX_BYTES})`);
+  if (png.length < 8 || SIGNATURE.some((b, i) => png[i] !== b)) throw new Error('bad PNG signature');
+  let pos = 8;
+  let width = 0;
+  let height = 0;
+  let index = 0;
+  let sawIend = false;
+  while (pos < png.length) {
+    if (pos + 12 > png.length) throw new Error('truncated chunk header');
+    const len = png.readUInt32BE(pos);
+    const type = png.toString('latin1', pos + 4, pos + 8);
+    const end = pos + 12 + len;
+    if (end > png.length) throw new Error(`truncated ${type} chunk`);
+    const crc = png.readUInt32BE(pos + 8 + len);
+    if (crc32(png.subarray(pos + 4, pos + 8 + len)) !== crc) throw new Error(`CRC mismatch in ${type}`);
+    if (index === 0) {
+      if (type !== 'IHDR' || len !== 13) throw new Error('first chunk must be IHDR');
+      width = png.readUInt32BE(pos + 8);
+      height = png.readUInt32BE(pos + 12);
+      if (width < 1 || width > 1024 || height < 1 || height > 1024) {
+        throw new Error(`dimensions ${width}x${height} outside 1..1024`);
+      }
+    }
+    index++;
+    pos = end;
+    if (type === 'IEND') {
+      sawIend = true;
+      break;
+    }
+  }
+  if (!sawIend) throw new Error('missing IEND');
+  if (pos !== png.length) throw new Error('trailing bytes after IEND');
+  return { width, height };
+}
+
+const here = dirname(fileURLToPath(import.meta.url));
+const png = readFileSync(join(here, 'entry.png'));
+const { width, height } = validatePng(png);
+const outDir = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
+mkdirSync(outDir, { recursive: true });
+const outPath = join(outDir, 'entry.png');
+writeFileSync(outPath, png);
+const written = readFileSync(outPath);
+if (!written.equals(png)) throw new Error('copy is not byte-identical');
+const sha = createHash('sha256').update(png).digest('hex');
+console.log(`entry.png ${png.length} bytes ${width}x${height} sha256=${sha} -> ${outPath}`);
